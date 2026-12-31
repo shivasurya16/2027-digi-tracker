@@ -1,5 +1,6 @@
 {
   "version": 2,
+  "framework": null,
   "cleanUrls": false,
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
@@ -18,13 +19,5 @@
         { "key": "Referrer-Policy", "value": "same-origin" }
       ]
     }
-  ],
-  "rewrites": [
-    { "source": "/server.js", "destination": "/404" },
-    { "source": "/lib/(.*)", "destination": "/404" },
-    { "source": "/package.json", "destination": "/404" },
-    { "source": "/package-lock.json", "destination": "/404" },
-    { "source": "/vercel.json", "destination": "/404" },
-    { "source": "/metadata.json", "destination": "/404" }
   ]
 }
