@@ -56,6 +56,7 @@ app.use((req, res, next) => {
     normalized === '/vercel.json' ||
     normalized === '/netlify.toml' ||
     normalized === '/README.md' ||
+    normalized === '/DEPLOYMENT.md' ||
     normalized.startsWith('/dist/') ||
     normalized === '/dist' ||
     normalized.startsWith('/lib/') ||

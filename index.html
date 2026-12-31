@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <title>2027 Progress Diary</title>
+<meta name="description" content="A 2027 progress tracking diary that looks like a physical notebook. Each date is a two-page spread with a progress dashboard and a daily habit checklist.">
+<meta property="og:title" content="2027 Progress Diary">
+<meta property="og:description" content="A 2027 progress tracking diary that looks like a physical notebook. Each date is a two-page spread with a progress dashboard and a daily habit checklist.">
 <meta name="claude:search" content="A 2027 progress tracking diary that looks like a physical notebook. Each date is a two-page spread with a progress dashboard and a daily habit checklist.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Mansalva&display=swap">
@@ -66,10 +69,16 @@
 </div>
 <input id="pick" type="file" accept=".json,application/json" hidden>
 <input id="pics" type="file" accept="image/*" multiple hidden>
-<button id="authLockBtn" type="button" hidden aria-label="Lock the diary" title="Lock diary">
-  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
-  <span>Lock</span>
-</button>
+<div id="authToolbar" class="auth-toolbar" hidden>
+  <button id="authSecurityBtn" type="button" aria-label="Tracker Security Settings" title="Security Settings">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.8-3 8.9-7 10-4-1.1-7-5.2-7-10V6l7-3z"/><path d="M9.5 12.2l1.8 1.8 3.6-3.8"/></svg>
+    <span>Security</span>
+  </button>
+  <button id="authLockBtn" type="button" hidden aria-label="Lock the tracker" title="Lock tracker">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+    <span>Lock</span>
+  </button>
+</div>
 <div id="authOverlay" hidden role="dialog" aria-modal="true" aria-labelledby="authTitle" data-auth-state="LOCKED">
   <div class="auth-ribbon" aria-hidden="true"></div>
   <div class="auth-stage">
@@ -81,31 +90,40 @@
       </svg>
     </div>
     <h1 id="authTitle" class="auth-title">2027 Progress Diary</h1>
-    <p class="auth-welcome">Your progress. Your journey.</p>
+    <p id="authSubtitle" class="auth-welcome">Your progress. Your journey.</p>
     <div class="auth-divider" aria-hidden="true"><span></span><i></i><span></span></div>
-    <p id="authPrompt" class="auth-prompt">Enter your 4-digit PIN</p>
-    <div id="authPinRow" class="auth-pin-row" role="group" aria-label="Four-digit PIN"></div>
-    <p id="authStatus" class="auth-status" role="status" aria-live="polite"></p>
-    <div id="authKeypad" class="auth-keypad" role="group" aria-label="Numeric keypad">
-      <button type="button" class="auth-key" data-digit="1">1</button>
-      <button type="button" class="auth-key" data-digit="2">2</button>
-      <button type="button" class="auth-key" data-digit="3">3</button>
-      <button type="button" class="auth-key" data-digit="4">4</button>
-      <button type="button" class="auth-key" data-digit="5">5</button>
-      <button type="button" class="auth-key" data-digit="6">6</button>
-      <button type="button" class="auth-key" data-digit="7">7</button>
-      <button type="button" class="auth-key" data-digit="8">8</button>
-      <button type="button" class="auth-key" data-digit="9">9</button>
-      <button type="button" class="auth-key-text" data-action="clear">clear</button>
-      <button type="button" class="auth-key" data-digit="0">0</button>
-      <button type="button" class="auth-key-icon" data-action="backspace" aria-label="Backspace">
-        <svg viewBox="0 0 26 18" aria-hidden="true">
-          <path d="M9.5 1.5H23a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H9.5L2 9l7.5-7.5z"/>
-          <path d="M13.5 6l6 6M19.5 6l-6 6"/>
-        </svg>
+    <p id="authPrompt" class="auth-prompt">Enter your local Tracker password</p>
+    <form id="authForm" class="auth-form" autocomplete="off" novalidate>
+      <div class="auth-field">
+        <label class="auth-label" for="authPassword" id="authPasswordLabel">Password</label>
+        <div class="auth-input-wrap">
+          <input id="authPassword" class="auth-input" type="password" autocomplete="current-password" placeholder="Enter your password" spellcheck="false" autocapitalize="off">
+          <button type="button" class="auth-eye" data-toggle-for="authPassword" aria-label="Show password" aria-pressed="false">
+            <svg class="eye-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+            <svg class="eye-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0 1 12 6c6.2 0 10 6 10 6a16.8 16.8 0 0 1-4.1 4.6M6.6 6.6C3.9 8.4 2 12 2 12s3.8 6.5 10 6.5a9.9 9.9 0 0 0 4.3-.9M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+          </button>
+        </div>
+        <div id="authStrength" class="auth-strength" hidden>
+          <div class="auth-strength-bar"><span id="authStrengthFill"></span></div>
+          <span id="authStrengthLabel" class="auth-strength-label"></span>
+        </div>
+      </div>
+      <div class="auth-field" id="authConfirmGroup" hidden>
+        <label class="auth-label" for="authConfirmPassword">Confirm Password</label>
+        <div class="auth-input-wrap">
+          <input id="authConfirmPassword" class="auth-input" type="password" autocomplete="new-password" placeholder="Re-enter your password" spellcheck="false" autocapitalize="off">
+          <button type="button" class="auth-eye" data-toggle-for="authConfirmPassword" aria-label="Show confirm password" aria-pressed="false">
+            <svg class="eye-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+            <svg class="eye-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0 1 12 6c6.2 0 10 6 10 6a16.8 16.8 0 0 1-4.1 4.6M6.6 6.6C3.9 8.4 2 12 2 12s3.8 6.5 10 6.5a9.9 9.9 0 0 0 4.3-.9M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+          </button>
+        </div>
+      </div>
+      <p id="authStatus" class="auth-status" role="status" aria-live="polite"></p>
+      <button id="authSubmitBtn" type="submit" class="auth-submit">
+        <span class="auth-spinner" aria-hidden="true"></span>
+        <span id="authSubmitLabel">Unlock Tracker</span>
       </button>
-    </div>
-    <p class="auth-hint">4 digits &middot; type or tap</p>
+    </form>
     <p id="authFootnote" class="auth-footnote"></p>
   </div>
 </div>

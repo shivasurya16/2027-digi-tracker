@@ -9,20 +9,29 @@ import { land } from "./add.js";
 import { initLook, closeLook, coverHex } from "./look.js";
 import { hello, helloAction, greeting } from "./hello.js";
 import { startBookmarkSync } from "./bookmark.js";
-import { syncDiaryFromServer, stopDiarySync } from "./diary.js";
 import {
-  checkSession,
+  getDefaultDiaryState,
+  loadDiaryState,
+  clearDiaryState,
+  setDiarySaveHandler,
+  setSecuritySettingsOpener,
+} from "./diary.js";
+import { saveDiaryState, flushPendingSaves, isProtectedMode } from "./security-store.js";
+import { openSecuritySettings, closeSecuritySettings } from "./security-ui.js";
+import {
+  checkLocalSecurity,
+  unlockUnprotected,
   isUnlocked,
   isTransitioning,
   isPinVisible,
-  markSessionUnlocked,
-  presentPinScreen,
-  handleSessionExpired,
+  presentPasswordScreen,
   lockNow,
   onLock,
   onUnlock,
   setBeforeLock,
   setAfterUnlock,
+  setDefaultDataProvider,
+  syncToolbarVisibility,
 } from "./auth.js";
 
 const bookEl = $("book"), hint = $("hint");
@@ -167,7 +176,6 @@ onStep((dir) => {
 });
 
 let opening = false;
-let pendingSessionReason = null;
 
 async function openDiary() {
   if (opening || isTransitioning() || book.state !== "shut" || ui.modal || isPinVisible()) return;
@@ -183,30 +191,24 @@ async function openDiary() {
       return;
     }
 
-    // CLOSED -> OPENING: play the complete opening animation before ever showing the PIN screen.
-    const sessionCheck = checkSession();
+    // Check local IndexedDB security status while playing the opening animation.
+    const statusCheck = checkLocalSecurity();
     const opened = await open({ hovered });
     if (!opened) return;
 
-    const sessionInfo = await sessionCheck;
-    if (sessionInfo.state === "UNLOCKED") {
-      const ok = await hydrateTracker();
-      if (ok) {
-        markSessionUnlocked();
-        return;
-      }
+    const securityInfo = await statusCheck;
+    if (securityInfo.state === "UNPROTECTED") {
+      await unlockUnprotected();
+      return;
     }
 
-    const effectiveInfo =
-      !sessionInfo.lockedOut &&
-      sessionInfo.state === "LOCKED" &&
-      pendingSessionReason === "SESSION_EXPIRED"
-        ? { ...sessionInfo, state: "SESSION_EXPIRED" }
-        : sessionInfo;
-    pendingSessionReason = null;
+    if (securityInfo.state === "UNSUPPORTED") {
+      say("This browser does not support Web Crypto encryption.", 0);
+      return;
+    }
 
-    // OPENING complete -> reveal PIN SCREEN over the open book.
-    void presentPinScreen(effectiveInfo);
+    // OPENING complete -> reveal local Create Password or Unlock Tracker screen.
+    void presentPasswordScreen(securityInfo);
   } finally {
     opening = false;
   }
@@ -214,9 +216,16 @@ async function openDiary() {
 async function closeDiary() {
   if (!isUnlocked() || isTransitioning() || book.state !== "open" || ui.modal) return;
   closeLook();
+  closeSecuritySettings();
   await settled();                                    // a page in the air lands first
-  // AUTHENTICATED -> CLOSING -> CLOSED (never displays the PIN screen).
-  await lockNow({ skipClose: false });
+  if (isProtectedMode()) {
+    await lockNow({ skipClose: false });
+  } else {
+    await flushPendingSaves();
+    await close();
+    settle();
+    if (app.overlay && !pointerOn) setIgnore(true);
+  }
 }
 addEventListener("keydown", (e) => { if (isUnlocked() && !isTransitioning() && e.key === "Escape" && !ui.modal) closeDiary(); });
 bookEl.addEventListener("keydown", (e) => { if (!isTransitioning() && !isPinVisible() && e.key === "Enter" && book.state === "shut") { e.preventDefault(); openDiary(); } });
@@ -618,11 +627,10 @@ async function lightUp() {
   });
 }
 
-// ---------------------------------------------------------------- start & bidirectional auth/book sync
+// ---------------------------------------------------------------- start & local security/book sync
 let hydrated = false;
-async function hydrateTracker() {
-  const ok = await syncDiaryFromServer();
-  if (!ok && !isUnlocked() && !isTransitioning()) return false;
+async function hydrateTracker(decryptedData) {
+  loadDiaryState(decryptedData);
   await loadWins();
   if (!hydrated) {
     hydrated = true;
@@ -642,9 +650,22 @@ async function waitBookIdle() {
   while (book.state === "moving") await wait(30);
 }
 
-// Before locking or expiring: close open modals, wait for any page turn, and play the full existing close animation.
+setDiarySaveHandler(saveDiaryState);
+setDefaultDataProvider(getDefaultDiaryState);
+setSecuritySettingsOpener(() => void openSecuritySettings({ onModeChange: () => syncToolbarVisibility() }));
+
+const securityBtn = $("authSecurityBtn");
+if (securityBtn) {
+  securityBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (isUnlocked()) void openSecuritySettings({ onModeChange: () => syncToolbarVisibility() });
+  });
+}
+
+// Before locking: flush any queued encrypted save, close modals, wait for page turn, play close animation.
 setBeforeLock(async (_reason, { skipClose = false } = {}) => {
   closeLook();
+  closeSecuritySettings();
   $("write").hidden = true;
   $("zoom").hidden = true;
   $("hello").hidden = true;
@@ -652,6 +673,7 @@ setBeforeLock(async (_reason, { skipClose = false } = {}) => {
     try { dlg.close(); } catch { /* ignore */ }
   }
 
+  await flushPendingSaves();
   await waitBookIdle();
   await settled();
   if (!skipClose && book.state === "open") {
@@ -661,47 +683,35 @@ setBeforeLock(async (_reason, { skipClose = false } = {}) => {
   }
 });
 
-// Immediately after book is fully closed & locked: stop syncing and clear all tracker DOM data.
-onLock((reason) => {
-  pendingSessionReason = reason === "SESSION_EXPIRED" ? "SESSION_EXPIRED" : null;
-  stopDiarySync();
+// Immediately after book is fully closed & locked: wipe decrypted in-memory state and DOM content.
+onLock(() => {
+  clearDiaryState();
   app.wins = [];
   clearPages();
 });
 
-// After correct PIN verification: hydrate data while the PIN screen fades out (book is already open).
-setAfterUnlock(async () => {
-  return hydrateTracker();
+// After local password verification or setup: hydrate decrypted data while overlay fades out.
+setAfterUnlock(async (decryptedData) => {
+  return hydrateTracker(decryptedData);
 });
 
 onUnlock(() => {
+  syncToolbarVisibility();
   settle();
   void restoreDraftIfAny();
 });
 
-addEventListener("diary-session-expired", () => void handleSessionExpired());
 addEventListener("lwa-storage-lost", () => say("this browser will not keep wins after you close the page", 0));
 
-const sessionPromise = checkSession();
 await loadArt(prefs.get("cover", "black")).catch(() => loadArt("black"));   // a cover whose art is not here yet
 placePages();
 startBookmarkSync(moveBookmark);
 document.fonts?.ready.then(() => { if (book.state === "shut") settle(); });   // the card's height changes with its font
 settle();
 
-const sessionInfo = await sessionPromise;
-if (sessionInfo.state === "UNLOCKED") {
-  // Valid session on refresh: hydrate while playing the existing opening animation, then reveal diary.
-  book.pan = panAim = pageFor(pages.spread);
-  await Promise.all([open({ ms: 1000 }), hydrateTracker()]);
-  if (isUnlocked()) {
-    markSessionUnlocked();
-  }
-} else {
-  // Locked / expired / setup: show only the closed book. Never display the PIN screen until opened.
-  pendingSessionReason = sessionInfo.state === "SESSION_EXPIRED" ? "SESSION_EXPIRED" : null;
-  clearPages();
-}
+// Always start closed until the user opens the book. Protected data is never read before unlocking.
+clearDiaryState();
+clearPages();
 
 // test hook: hold the motion at any point, and look at state
 window.__lwa = { app, book, pages, writeWin, ui, turn: turnDebug, pose(v) { if (!isUnlocked() || isTransitioning()) return; book.state = v >= 1 ? "open" : v > 0 ? "moving" : "shut"; bookEl.classList.toggle("busy", v > 0); book.t = v; draw(); } };

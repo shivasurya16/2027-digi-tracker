@@ -1,72 +1,62 @@
-// 2027 data and page content. Autosaves to localStorage.
+// 2027 Tracker data and page content.
+// Decrypted data lives strictly in memory while unlocked and persists via the encrypted local IndexedDB store.
 import { ui } from "./util.js";
 import { openCalendar } from "./calendar.js";
-const KEY = "diary2027", DAY = 864e5, START = "2027-01-01";
+const DAY = 864e5, START = "2027-01-01";
 export const iso = (i) => new Date(Date.UTC(2027, 0, 1) + i * DAY).toISOString().slice(0, 10);
 export const index = (d) => Math.round((Date.parse(d) - Date.parse(START)) / DAY);
 export const today = () => { const n = new Date(); return Math.max(0, Math.min(364, index(new Date(n - n.getTimezoneOffset() * 6e4).toISOString().slice(0, 10)))); };
 const H = (id, name, description, category, target, unit, icon, max) => ({ id, name, description, category, target, unit, icon, max, from: START });
-const defaults = () => ({ habits: [H("skill","Skill up","learn something new","Learning",2,"Hours","✎"), H("study","Study","focused study","Learning",2,"Hours","📖"),
+export const getDefaultDiaryState = () => ({ habits: [H("skill","Skill up","learn something new","Learning",2,"Hours","✎"), H("study","Study","focused study","Learning",2,"Hours","📖"),
   H("workout","Workout","move your body","Fitness",2,"Hours","🏋"), H("water","Water","stay hydrated","Health",4,"Litres","💧"),
   H("screen","Scrolling","keep it under","Productivity",30,"Minutes","📱",true), H("project","Project","active project work","Productivity",1,"Hours","🛠"),
   H("read","Read a book","quiet reading","Learning",1,"Hours","📚"), H("well","Well-being","something kind for you","Personal",1,"Checkbox","♡")], entries: {} });
-let db = defaults(), broken = false;
-try { db = JSON.parse(localStorage.getItem(KEY)) || db; } catch { broken = true; }
 const NAMES = {'skill': ['Skill up 2+ hours', 'Learn something new'], 'study': ['Study 2+ hours', 'Complete your studies'], 'workout': ['Workout 2 hours', 'Stay fit, stay strong'], 'water': ['Drink 4 litres of water', 'Hydrate well'], 'screen': ['Scroll less than 30 mins', 'Be present'], 'project': ['Work on BoviRakshak project', 'Build something meaningful'], 'read': ['Read a book', 'Feed your mind'], 'well': ['Be happy today', 'A positive mind wins']};
 const OLD = ["Skill up", "Study", "Workout", "Water", "Scrolling", "Project", "Read a book", "Well-being"];
-for (const h of db.habits) if (NAMES[h.id] && OLD.includes(h.name)) [h.name, h.description] = NAMES[h.id];
-for (const e of Object.values(db.entries)) for (const t of e.tasks) if (NAMES[t.habitId] && OLD.includes(t.habitName)) [t.habitName, t.description] = NAMES[t.habitId];
-let syncEnabled = false;
-async function pushToServer() {
-  if (!syncEnabled) return;
-  try {
-    const res = await fetch("/api/diary", {
-      method: "PUT",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", "X-Requested-With": "diary-client" },
-      body: JSON.stringify({ habits: db.habits, entries: db.entries }),
-    });
-    if (res.status === 401) {
-      syncEnabled = false;
-      dispatchEvent(new CustomEvent("diary-session-expired"));
-    }
-  } catch { /* offline: local copy stays intact */ }
+
+function upgradeNames(data) {
+  if (!data || !Array.isArray(data.habits) || !data.entries || typeof data.entries !== "object") return data;
+  for (const h of data.habits) if (NAMES[h.id] && OLD.includes(h.name)) [h.name, h.description] = NAMES[h.id];
+  for (const e of Object.values(data.entries)) for (const t of e.tasks || []) if (NAMES[t.habitId] && OLD.includes(t.habitName)) [t.habitName, t.description] = NAMES[t.habitId];
+  return data;
 }
-export async function syncDiaryFromServer() {
-  syncEnabled = true;
+
+// Held empty until Tracker is unlocked and decrypted (or explicitly unprotected).
+let db = { habits: [], entries: {} };
+let saveHandler = null;
+let securityOpener = null;
+
+export function setDiarySaveHandler(fn) { saveHandler = typeof fn === "function" ? fn : null; }
+export function setSecuritySettingsOpener(fn) { securityOpener = typeof fn === "function" ? fn : null; }
+
+export function loadDiaryState(data) {
+  const valid = data && typeof data === "object" && Array.isArray(data.habits) && data.entries && typeof data.entries === "object";
+  const cloned = valid ? JSON.parse(JSON.stringify({ habits: data.habits, entries: data.entries })) : getDefaultDiaryState();
+  db = upgradeNames(cloned);
+}
+
+export function clearDiaryState() {
+  db = { habits: [], entries: {} };
+}
+
+export function getDiaryStateSnapshot() {
+  return JSON.parse(JSON.stringify({ habits: db.habits, entries: db.entries }));
+}
+
+const persist = () => {
+  if (!saveHandler) return false;
+  const snapshot = getDiaryStateSnapshot();
+  Promise.resolve(saveHandler(snapshot)).catch(() => { /* caller can reflect save errors */ });
+  return true;
+};
+
+const persistAsync = async () => {
+  if (!saveHandler) return false;
   try {
-    const res = await fetch("/api/diary", { method: "GET", credentials: "same-origin", cache: "no-store" });
-    if (res.status === 401) {
-      syncEnabled = false;
-      dispatchEvent(new CustomEvent("diary-session-expired"));
-      return false;
-    }
-    if (!res.ok) return false;
-    const { data } = await res.json();
-    if (data && Array.isArray(data.habits) && data.entries && typeof data.entries === "object") {
-      // Preserve whichever copy has entries if server is empty and browser already had data
-      const hasServer = Object.keys(data.entries).length > 0;
-      const hasLocal = Object.keys(db.entries).length > 0;
-      if (hasServer || !hasLocal) {
-        db = { habits: data.habits, entries: data.entries };
-        try { localStorage.setItem(KEY, JSON.stringify(db)); } catch { /* ignore */ }
-      } else {
-        await pushToServer();
-      }
-    } else if (Object.keys(db.entries).length > 0 || db.habits.length > 0) {
-      await pushToServer();
-    }
-    return true;
+    return Boolean(await saveHandler(getDiaryStateSnapshot()));
   } catch {
     return false;
   }
-}
-export function stopDiarySync() { syncEnabled = false; }
-const persist = () => {
-  if (broken) return false;
-  try { localStorage.setItem(KEY, JSON.stringify(db)); } catch { return false; }
-  void pushToServer();
-  return true;
 };
 
 const active = (d) => db.habits.filter((h) => h.from <= d && (!h.until || d < h.until));
@@ -155,7 +145,7 @@ function checklist(p, i) {
     add(rows, add(el("div", "row"), c, icon(HABIT_ICON[t.habitId] || CATS[t.category]), add(el("div"), el("b", null, t.habitName), el("small", null, t.description || t.category)), badge));
   }
   const done = list.filter((t) => t.completed).length, score = pct(d);
-  const save = btn("save at", "✓  Save Progress", () => { entry(d).updatedAt = new Date().toISOString(); save.textContent = persist() ? "✓  Saved" : "Could not save"; });
+  const save = btn("save at", "✓  Save Progress", async () => { entry(d).updatedAt = new Date().toISOString(); save.textContent = "Saving…"; save.textContent = (await persistAsync()) ? "✓  Saved" : "Could not save"; });
   at(save, 872, 665, 161, 45);
   p.append(txt(548, 28, "h1", "Daily Progress"), svgBox(542, 62, 230, 30, `<path class="rule" d="M2 24Q90 6 218 10"/>`), pill, txt(546, 92, "script", "Small steps. Big changes."), rows,
     card(559, 631, 263, 122), txt(575, 640, "h2", "Today’s Completion"), ring(579, 667, 80, score, el("b", null, score + "%")), txt(681, 678, "h3", `${done} / ${list.length} tasks done`),
@@ -242,11 +232,14 @@ function manage(i) {
     file.value = "";
   };
   const backup = button("hm-ghost", "↓  Download Backup", () => { const a = el("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(db)], { type: "application/json" })); a.download = "diary-2027.json"; a.click(); say("Backup download started."); });
+  const secBtn = securityOpener ? button("hm-ghost", "Security Settings", () => { dlg.close(); securityOpener(); }) : null;
   const close = button("hm-close", "×", () => dlg.close()); close.setAttribute("aria-label", "close");
+  const dataSection = add(el("section", "hm-data"), el("h3", null, "Data & Backup"), backup, button("hm-ghost", "↑  Restore Backup", () => file.click()), file);
+  if (secBtn) dataSection.append(secBtn);
   add(dlg, close, add(el("div", "hm-cols"),
     add(el("section"), title, el("p", "hm-sub", "A little progress, every single day."), form),
     add(el("div"), add(el("section"), el("h2", null, "Your Habits"), el("p", "hm-sub", `Changes apply from ${d} onwards.`), list),
-      add(el("section", "hm-data"), el("h3", null, "Data & Backup"), backup, button("hm-ghost", "↑  Restore Backup", () => file.click()), file))), status, confirmBox);
+      dataSection)), status, confirmBox);
   reset(); draw();
   dlg.addEventListener("cancel", (ev) => { if (!confirmBox.hidden) { ev.preventDefault(); confirmBox.hidden = true; } else if (menu) { ev.preventDefault(); menu.hidden = true; menu = null; } });
   dlg.addEventListener("close", () => { ui.modal--; dlg.remove(); });
