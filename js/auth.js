@@ -1,9 +1,9 @@
-// Local-only authentication controller for 2027 Progress Diary (Tracker).
+// Local-only 4-digit PIN authentication controller for 2027 Progress Diary (Tracker).
 // Uses IndexedDB + Web Crypto API (PBKDF2-SHA-256, 600,000 iterations + AES-256-GCM).
-// Never stores plaintext passwords, never uses localStorage for credentials,
-// and never transmits passwords to any backend endpoint.
+// Never stores plaintext PINs, never uses localStorage for credentials,
+// and never transmits PINs to any backend endpoint.
 
-import { validatePassword, assessPasswordStrength } from "./crypto.js";
+import { PIN_LENGTH } from "./crypto.js";
 import {
   getSecurityStatus,
   createTrackerPassword,
@@ -15,20 +15,12 @@ import {
 } from "./security-store.js";
 
 const overlay = document.getElementById("authOverlay");
-const formEl = document.getElementById("authForm");
 const subtitleEl = document.getElementById("authSubtitle");
 const promptEl = document.getElementById("authPrompt");
-const pwLabelEl = document.getElementById("authPasswordLabel");
-const pwInput = document.getElementById("authPassword");
-const confirmGroup = document.getElementById("authConfirmGroup");
-const confirmInput = document.getElementById("authConfirmPassword");
-const strengthEl = document.getElementById("authStrength");
-const strengthFill = document.getElementById("authStrengthFill");
-const strengthLabel = document.getElementById("authStrengthLabel");
 const statusEl = document.getElementById("authStatus");
-const submitBtn = document.getElementById("authSubmitBtn");
-const submitLabel = document.getElementById("authSubmitLabel");
 const footnoteEl = document.getElementById("authFootnote");
+const pinRow = document.getElementById("authPinRow");
+const keypadEl = document.getElementById("authKeypad");
 const toolbarEl = document.getElementById("authToolbar");
 const lockBtn = document.getElementById("authLockBtn");
 const securityBtn = document.getElementById("authSecurityBtn");
@@ -37,8 +29,14 @@ const flatEl = document.getElementById("flat");
 const MAX_FAST_ATTEMPTS = 5;
 const COOLDOWN_MS = 30_000;
 
+const slots = [];
+const inputs = [];
+const keypadButtons = keypadEl ? [...keypadEl.querySelectorAll("button")] : [];
+const isTouch = () => matchMedia("(pointer: coarse)").matches;
+
 let state = "LOCKED"; // LOCKED | SETUP_REQUIRED | VERIFYING | UNLOCKING | UNLOCKED | ERROR
-let mode = "unlock"; // "unlock" | "setup"
+let setupPhase = null; // null | "create" | "confirm"
+let pendingPin = "";
 let busy = false;
 let transitioning = false;
 let failedAttempts = 0;
@@ -51,6 +49,190 @@ let unlockResolvers = [];
 const lockListeners = new Set();
 const unlockListeners = new Set();
 
+function buildInputs() {
+  if (inputs.length) return;
+  pinRow.replaceChildren();
+  for (let i = 0; i < PIN_LENGTH; i++) {
+    const slot = document.createElement("div");
+    slot.className = "auth-slot";
+
+    const input = document.createElement("input");
+    input.type = "password";
+    input.inputMode = isTouch() ? "none" : "numeric";
+    input.pattern = "[0-9]*";
+    input.maxLength = 1;
+    input.autocomplete = "off";
+    input.setAttribute("aria-label", `PIN digit ${i + 1} of ${PIN_LENGTH}`);
+
+    input.addEventListener("focus", () => {
+      syncDots();
+      const firstEmpty = inputs.findIndex((el) => !el.value);
+      if (firstEmpty !== -1 && i > firstEmpty && !input.value) {
+        inputs[firstEmpty].focus({ preventScroll: true });
+      }
+    });
+    input.addEventListener("blur", syncDots);
+
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (busy || isCoolingDown()) {
+        e.preventDefault();
+        return;
+      }
+      if (e.key === "Backspace") {
+        e.preventDefault();
+        deleteLastDigit();
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        clearPin({ focus: !isTouch() });
+        return;
+      }
+      if (e.key === "ArrowLeft" && i > 0) {
+        e.preventDefault();
+        inputs[i - 1].focus({ preventScroll: true });
+        return;
+      }
+      if (e.key === "ArrowRight" && i < PIN_LENGTH - 1) {
+        e.preventDefault();
+        inputs[i + 1].focus({ preventScroll: true });
+        return;
+      }
+      if (/^\d$/.test(e.key)) {
+        e.preventDefault();
+        enterDigit(e.key);
+        return;
+      }
+      if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+      }
+    });
+
+    input.addEventListener("input", () => {
+      if (busy || isCoolingDown()) {
+        input.value = "";
+        syncDots();
+        return;
+      }
+      const digits = input.value.replace(/\D/g, "");
+      if (digits.length > 1) {
+        fillDigits(digits, i);
+        return;
+      }
+      input.value = digits;
+      syncDots();
+      if (digits && i < PIN_LENGTH - 1) inputs[i + 1].focus({ preventScroll: true });
+      void maybeSubmit();
+    });
+
+    input.addEventListener("paste", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (busy || isCoolingDown()) return;
+      const text = (e.clipboardData?.getData("text") || "").replace(/\D/g, "");
+      if (!text) return;
+      fillDigits(text, 0);
+    });
+
+    slot.append(input);
+    pinRow.append(slot);
+    slots.push(slot);
+    inputs.push(input);
+  }
+  syncDots();
+}
+
+function enterDigit(digit) {
+  if (busy || isCoolingDown()) return;
+  const idx = inputs.findIndex((el) => !el.value);
+  if (idx === -1) return;
+  const keyBtn = keypadEl?.querySelector(`button[data-digit="${digit}"]`);
+  if (keyBtn) {
+    keyBtn.classList.add("is-pressed");
+    setTimeout(() => keyBtn.classList.remove("is-pressed"), 110);
+  }
+  inputs[idx].value = digit;
+  syncDots();
+  if (!isTouch()) {
+    const next = Math.min(idx + 1, PIN_LENGTH - 1);
+    inputs[next]?.focus({ preventScroll: true });
+  }
+  void maybeSubmit();
+}
+
+function deleteLastDigit() {
+  if (busy || isCoolingDown()) return;
+  let idx = -1;
+  for (let i = PIN_LENGTH - 1; i >= 0; i--) {
+    if (inputs[i].value) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx === -1) return;
+  inputs[idx].value = "";
+  syncDots();
+  if (!isTouch()) inputs[idx]?.focus({ preventScroll: true });
+}
+
+function fillDigits(digits, startIndex) {
+  let idx = startIndex;
+  for (const ch of digits) {
+    if (idx >= PIN_LENGTH) break;
+    inputs[idx].value = ch;
+    idx++;
+  }
+  syncDots();
+  if (!isTouch()) {
+    (inputs[Math.min(idx, PIN_LENGTH - 1)] || inputs[0])?.focus({ preventScroll: true });
+  }
+  void maybeSubmit();
+}
+
+function syncDots() {
+  const activeIdx = inputs.findIndex((el) => !el.value);
+  for (let i = 0; i < PIN_LENGTH; i++) {
+    const filled = inputs[i]?.value.length === 1;
+    slots[i]?.classList.toggle("is-filled", filled);
+    slots[i]?.classList.toggle("is-active", !busy && !isCoolingDown() && i === activeIdx);
+  }
+}
+
+function getPin() {
+  return inputs.map((el) => el.value).join("");
+}
+
+function clearPin({ focus = !isTouch() } = {}) {
+  for (const el of inputs) el.value = "";
+  syncDots();
+  if (focus && !isCoolingDown() && !overlay.hidden) {
+    setTimeout(() => inputs[0]?.focus({ preventScroll: true }), 30);
+  }
+}
+
+function focusCurrent() {
+  if (busy || isCoolingDown() || isTouch()) return;
+  const firstEmpty = inputs.findIndex((el) => !el.value);
+  (inputs[firstEmpty === -1 ? PIN_LENGTH - 1 : firstEmpty] || inputs[0])?.focus({ preventScroll: true });
+}
+
+function setDisabled(disabled) {
+  for (const el of inputs) el.disabled = disabled;
+  for (const btn of keypadButtons) btn.disabled = disabled;
+  syncDots();
+}
+
+function isCoolingDown() {
+  return cooldownUntilMs > Date.now();
+}
+
+function formatCountdown(sec) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
 function setStatus(text, tone = "") {
   statusEl.textContent = text;
   statusEl.className = "auth-status" + (tone ? " " + tone : "");
@@ -59,51 +241,13 @@ function setStatus(text, tone = "") {
 function setState(next) {
   state = next;
   overlay.dataset.authState = next;
-}
-
-function setBusy(nextBusy, labelText) {
-  busy = nextBusy;
-  pwInput.disabled = nextBusy || isCoolingDown();
-  confirmInput.disabled = nextBusy || isCoolingDown();
-  submitBtn.disabled = nextBusy || isCoolingDown();
-  submitBtn.classList.toggle("is-loading", nextBusy);
-  if (labelText) submitLabel.textContent = labelText;
-  for (const btn of overlay.querySelectorAll(".auth-eye")) {
-    btn.disabled = nextBusy;
-  }
-}
-
-function resetPasswordFields() {
-  pwInput.value = "";
-  confirmInput.value = "";
-  pwInput.type = "password";
-  confirmInput.type = "password";
-  for (const btn of overlay.querySelectorAll(".auth-eye")) {
-    btn.setAttribute("aria-pressed", "false");
-    btn.setAttribute(
-      "aria-label",
-      btn.dataset.toggleFor === "authConfirmPassword" ? "Show confirm password" : "Show password"
-    );
-  }
-  updateStrengthMeter("");
-}
-
-function updateStrengthMeter(value) {
-  const { score, label } = assessPasswordStrength(value);
-  const colors = ["", "#982f32", "#b87932", "#4e7a5b", "#244b38"];
-  strengthFill.style.width = `${score * 25}%`;
-  strengthFill.style.backgroundColor = colors[score] || "#982f32";
-  strengthLabel.textContent = label;
-}
-
-function isCoolingDown() {
-  return cooldownUntilMs > Date.now();
+  syncDots();
 }
 
 function startCooldown() {
   clearInterval(cooldownTimer);
   cooldownUntilMs = Date.now() + COOLDOWN_MS;
-  setBusy(false, "Please wait…");
+  setDisabled(true);
   const tick = () => {
     const left = Math.max(0, Math.ceil((cooldownUntilMs - Date.now()) / 1000));
     if (left <= 0) {
@@ -111,18 +255,14 @@ function startCooldown() {
       cooldownTimer = 0;
       cooldownUntilMs = 0;
       failedAttempts = 0;
-      submitBtn.disabled = false;
-      pwInput.disabled = false;
-      confirmInput.disabled = false;
-      submitLabel.textContent = mode === "setup" ? "Create Password & Unlock" : "Unlock Tracker";
+      setDisabled(false);
+      setState(setupPhase ? "SETUP_REQUIRED" : "LOCKED");
+      overlay.classList.remove("is-error");
       setStatus("");
-      setState(mode === "setup" ? "SETUP_REQUIRED" : "LOCKED");
-      pwInput.focus({ preventScroll: true });
+      clearPin();
       return;
     }
-    submitBtn.disabled = true;
-    pwInput.disabled = true;
-    setStatus(`Too many incorrect attempts · try again in ${left}s`, "is-error");
+    setStatus(`Too many attempts · try again in ${formatCountdown(left)}`, "is-error");
   };
   tick();
   cooldownTimer = setInterval(tick, 1000);
@@ -150,47 +290,33 @@ export function syncToolbarVisibility() {
   if (securityBtn) securityBtn.hidden = !showToolbar;
 }
 
-function applyFormMode(nextMode) {
-  mode = nextMode;
-  resetPasswordFields();
-  overlay.classList.remove("is-error", "is-success", "is-leaving");
-
-  if (mode === "setup") {
-    subtitleEl.textContent = "Independent local password protection";
-    promptEl.textContent = "Create your Tracker password";
-    pwLabelEl.textContent = "New Password";
-    pwInput.placeholder = "At least 8 characters";
-    pwInput.autocomplete = "new-password";
-    confirmGroup.hidden = false;
-    strengthEl.hidden = false;
-    submitLabel.textContent = "Create Password & Unlock";
+function updatePromptCopy() {
+  if (setupPhase === "create") {
+    subtitleEl.textContent = "Independent local PIN protection";
+    promptEl.textContent = "Create your 4-digit PIN";
     footnoteEl.textContent =
-      "Stored & encrypted exclusively on this device. No password is sent to any server, and forgotten passwords cannot be recovered.";
-    setState("SETUP_REQUIRED");
+      "Stored & encrypted exclusively on this device. No PIN is sent to any server, and forgotten PINs cannot be recovered.";
+  } else if (setupPhase === "confirm") {
+    subtitleEl.textContent = "Independent local PIN protection";
+    promptEl.textContent = "Confirm your 4-digit PIN";
+    footnoteEl.textContent = "Re-enter the same four digits to encrypt your Tracker.";
   } else {
     subtitleEl.textContent = "Your progress. Your journey.";
-    promptEl.textContent = "Enter your local Tracker password";
-    pwLabelEl.textContent = "Password";
-    pwInput.placeholder = "Enter your password";
-    pwInput.autocomplete = "current-password";
-    confirmGroup.hidden = true;
-    strengthEl.hidden = true;
-    submitLabel.textContent = "Unlock Tracker";
+    promptEl.textContent = "Enter your 4-digit PIN";
     footnoteEl.textContent =
       "Local device security · your encryption key stays strictly in memory while unlocked.";
-    setState("LOCKED");
   }
 }
 
 function showOverlay() {
+  buildInputs();
   overlay.hidden = false;
   overlay.classList.remove("is-leaving", "is-success");
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
       overlay.classList.add("is-visible");
-      if (!isCoolingDown()) {
-        pwInput.focus({ preventScroll: true });
-      }
+      syncDots();
+      if (!isCoolingDown()) focusCurrent();
     });
   });
 }
@@ -215,25 +341,28 @@ function hideOverlayAnimated() {
   });
 }
 
-function triggerError(message) {
-  setState("ERROR");
-  overlay.classList.remove("is-error");
-  void overlay.offsetWidth;
-  overlay.classList.add("is-error");
-  setStatus(message, "is-error");
-  setTimeout(() => {
-    overlay.classList.remove("is-error");
-    if (!isCoolingDown() && state === "ERROR") {
-      setState(mode === "setup" ? "SETUP_REQUIRED" : "LOCKED");
-    }
-  }, 440);
-}
-
 function resolveUnlocked() {
   const pending = unlockResolvers;
   unlockResolvers = [];
   for (const fn of pending) fn();
   for (const fn of unlockListeners) fn();
+}
+
+function triggerError(message, { clear = true } = {}) {
+  setState("ERROR");
+  overlay.classList.remove("is-error");
+  void overlay.offsetWidth;
+  overlay.classList.add("is-error");
+  setStatus(message, "is-error");
+  if (clear) {
+    setTimeout(() => {
+      overlay.classList.remove("is-error");
+      if (!isCoolingDown() && state === "ERROR") {
+        setState(setupPhase ? "SETUP_REQUIRED" : "LOCKED");
+        clearPin();
+      }
+    }, 460);
+  }
 }
 
 async function handleUnlockSuccess(decryptedData, { migrated = false } = {}) {
@@ -243,15 +372,15 @@ async function handleUnlockSuccess(decryptedData, { migrated = false } = {}) {
   overlay.classList.remove("is-error");
   overlay.classList.add("is-success");
   setStatus(
-    migrated ? "Encrypted & ready. Welcome." : mode === "setup" ? "Password saved. Welcome." : "Welcome back.",
+    migrated ? "Encrypted & ready. Welcome." : "Welcome back.",
     "is-success"
   );
 
   try {
     const ready = afterUnlockHook ? afterUnlockHook(decryptedData) : Promise.resolve(true);
-    await new Promise((r) => setTimeout(r, 420));
+    await new Promise((r) => setTimeout(r, 460));
     await hideOverlayAnimated();
-    resetPasswordFields();
+    clearPin({ focus: false });
     await ready;
 
     setState("UNLOCKED");
@@ -262,77 +391,84 @@ async function handleUnlockSuccess(decryptedData, { migrated = false } = {}) {
   }
 }
 
-async function handleSubmit(ev) {
-  ev.preventDefault();
+async function maybeSubmit() {
   if (busy || transitioning || isCoolingDown()) return;
+  const pin = getPin();
+  if (pin.length !== PIN_LENGTH) return;
 
-  const password = pwInput.value;
-  if (mode === "setup") {
-    const check = validatePassword(password);
-    if (!check.ok) {
-      triggerError(check.message);
-      pwInput.focus({ preventScroll: true });
+  if (setupPhase === "create") {
+    pendingPin = pin;
+    setupPhase = "confirm";
+    updatePromptCopy();
+    setStatus("Enter your PIN once more to confirm.");
+    clearPin();
+    return;
+  }
+
+  if (setupPhase === "confirm") {
+    if (pin !== pendingPin) {
+      pendingPin = "";
+      setupPhase = "create";
+      updatePromptCopy();
+      triggerError("PINs did not match. Please try again.");
       return;
     }
-    if (password !== confirmInput.value) {
-      triggerError("Passwords do not match.");
-      confirmInput.focus({ preventScroll: true });
-      return;
-    }
-
+    const chosen = pendingPin;
+    pendingPin = "";
+    busy = true;
+    setDisabled(true);
     setState("VERIFYING");
-    setBusy(true, "Encrypting locally…");
-    setStatus("Deriving key & encrypting local Tracker data…");
+    setStatus("Encrypting locally…");
     try {
-      const result = await createTrackerPassword(password, defaultDataProvider);
+      const result = await createTrackerPassword(chosen, defaultDataProvider);
       if (!result.ok) {
-        setBusy(false, "Create Password & Unlock");
-        triggerError(result.message || "Could not create local password.");
+        setupPhase = "create";
+        updatePromptCopy();
+        triggerError(result.message || "Could not save PIN. Please try again.");
         return;
       }
-      setBusy(false, "Unlocked");
+      setupPhase = null;
       await handleUnlockSuccess(result.data, { migrated: result.migrated });
     } catch {
-      setBusy(false, "Create Password & Unlock");
+      setupPhase = "create";
+      updatePromptCopy();
       triggerError("Could not initialize local encryption on this browser.");
+    } finally {
+      busy = false;
+      if (!isCoolingDown() && state !== "UNLOCKED" && state !== "UNLOCKING") setDisabled(false);
     }
     return;
   }
 
   // Unlock mode
-  if (!password) {
-    triggerError("Enter your password.");
-    pwInput.focus({ preventScroll: true });
-    return;
-  }
-
+  busy = true;
+  setDisabled(true);
   setState("VERIFYING");
-  setBusy(true, "Verifying…");
-  setStatus("Verifying locally & decrypting…");
+  setStatus("Verifying locally…");
   try {
-    const result = await unlockTracker(password);
+    const result = await unlockTracker(pin);
     if (!result.ok) {
       failedAttempts += 1;
-      setBusy(false, "Unlock Tracker");
-      pwInput.value = "";
       if (failedAttempts >= MAX_FAST_ATTEMPTS) {
+        clearPin({ focus: false });
+        overlay.classList.add("is-error");
         startCooldown();
-      } else {
-        const left = MAX_FAST_ATTEMPTS - failedAttempts;
-        triggerError(
-          left <= 2
-            ? `Incorrect password · ${left} ${left === 1 ? "try" : "tries"} before cooldown`
-            : "Incorrect password. Please try again."
-        );
-        pwInput.focus({ preventScroll: true });
+        return;
       }
+      const left = MAX_FAST_ATTEMPTS - failedAttempts;
+      triggerError(
+        left <= 2
+          ? `Incorrect PIN · ${left} ${left === 1 ? "attempt" : "attempts"} left`
+          : "Incorrect PIN. Please try again."
+      );
       return;
     }
-    setBusy(false, "Unlocked");
     await handleUnlockSuccess(result.data);
   } catch {
-    setBusy(false, "Unlock Tracker");
-    triggerError("Unable to verify local password. Please try again.");
+    triggerError("Unable to verify local PIN. Please try again.");
+  } finally {
+    busy = false;
+    if (!isCoolingDown() && state !== "UNLOCKED" && state !== "UNLOCKING") setDisabled(false);
   }
 }
 
@@ -404,11 +540,15 @@ export function presentPasswordScreen(securityInfo = {}) {
   cooldownTimer = 0;
   cooldownUntilMs = 0;
   applyConcealed(true);
-
-  const nextMode = securityInfo.state === "SETUP_REQUIRED" ? "setup" : "unlock";
-  applyFormMode(nextMode);
-  setBusy(false, nextMode === "setup" ? "Create Password & Unlock" : "Unlock Tracker");
-  setStatus("");
+  buildInputs();
+  setupPhase = securityInfo.state === "SETUP_REQUIRED" ? "create" : null;
+  pendingPin = "";
+  overlay.classList.remove("is-error", "is-success", "is-leaving");
+  updatePromptCopy();
+  setDisabled(false);
+  setState(setupPhase ? "SETUP_REQUIRED" : "LOCKED");
+  setStatus(setupPhase ? "Choose four digits to lock your Tracker." : "");
+  clearPin({ focus: false });
   showOverlay();
 
   return new Promise((resolve) => {
@@ -434,7 +574,7 @@ export async function lockNow({ skipClose = false, reason = "LOCKED" } = {}) {
   try {
     if (hadOverlay) {
       await hideOverlayAnimated();
-      resetPasswordFields();
+      clearPin({ focus: false });
     } else {
       hideOverlayImmediate();
     }
@@ -445,7 +585,9 @@ export async function lockNow({ skipClose = false, reason = "LOCKED" } = {}) {
 
     // Wipe encryption key and sensitive decrypted state strictly from memory.
     lockSecuritySession();
-    resetPasswordFields();
+    setupPhase = null;
+    pendingPin = "";
+    clearPin({ focus: false });
     for (const fn of lockListeners) fn(reason);
     setState("LOCKED");
     hideOverlayImmediate();
@@ -455,38 +597,43 @@ export async function lockNow({ skipClose = false, reason = "LOCKED" } = {}) {
   }
 }
 
-// Wire form and password visibility toggles
-if (formEl) {
-  formEl.addEventListener("submit", (e) => {
-    void handleSubmit(e);
+// Wire on-screen capsule keypad (0–9, clear, backspace)
+if (keypadEl) {
+  keypadEl.addEventListener("pointerdown", (e) => {
+    const btn = e.target.closest("button");
+    if (btn && !btn.disabled) e.preventDefault();
+  });
+  keypadEl.addEventListener("click", (e) => {
+    const btn = e.target.closest("button");
+    if (!btn || btn.disabled || busy || isCoolingDown()) return;
+    const digit = btn.dataset.digit;
+    const action = btn.dataset.action;
+    if (digit !== undefined) enterDigit(digit);
+    else if (action === "clear") clearPin();
+    else if (action === "backspace") deleteLastDigit();
   });
 }
 
-if (pwInput) {
-  pwInput.addEventListener("input", () => {
-    if (mode === "setup") updateStrengthMeter(pwInput.value);
-    if (statusEl.classList.contains("is-error")) setStatus("");
-  });
-}
+// Physical keyboard support even when focus is on overlay or keypad button
+addEventListener("keydown", (e) => {
+  if (overlay.hidden || !overlay.classList.contains("is-visible")) return;
+  if (e.target instanceof HTMLInputElement && inputs.includes(e.target)) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
 
-if (confirmInput) {
-  confirmInput.addEventListener("input", () => {
-    if (statusEl.classList.contains("is-error")) setStatus("");
-  });
-}
-
-for (const btn of overlay.querySelectorAll(".auth-eye")) {
-  btn.addEventListener("click", () => {
-    const target = document.getElementById(btn.dataset.toggleFor);
-    if (!target) return;
-    const showing = target.type === "text";
-    target.type = showing ? "password" : "text";
-    btn.setAttribute("aria-pressed", String(!showing));
-    const base = target.id === "authConfirmPassword" ? "confirm password" : "password";
-    btn.setAttribute("aria-label", showing ? `Show ${base}` : `Hide ${base}`);
-    target.focus({ preventScroll: true });
-  });
-}
+  if (/^\d$/.test(e.key)) {
+    e.preventDefault();
+    e.stopPropagation();
+    enterDigit(e.key);
+  } else if (e.key === "Backspace") {
+    e.preventDefault();
+    e.stopPropagation();
+    deleteLastDigit();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    clearPin();
+  }
+});
 
 overlay.addEventListener("keydown", (e) => {
   if (!overlay.hidden) e.stopPropagation();

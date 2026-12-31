@@ -280,7 +280,7 @@ export async function createTrackerPassword(password, defaultDataFactory) {
 
   const existing = await readRecord(STORE_SECURITY, CREDENTIAL_ID);
   if (existing) {
-    return { ok: false, error: "PASSWORD_ALREADY_SET", message: "A Tracker password already exists on this device." };
+    return { ok: false, error: "PASSWORD_ALREADY_SET", message: "A Tracker PIN already exists on this device." };
   }
 
   const migration = await gatherLegacyMigrationData();
@@ -331,12 +331,12 @@ export async function createTrackerPassword(password, defaultDataFactory) {
  */
 export async function unlockTracker(password) {
   if (typeof password !== "string" || !password.length) {
-    return { ok: false, error: "INVALID_PASSWORD", message: "Enter your password." };
+    return { ok: false, error: "INVALID_PASSWORD", message: "Enter your 4-digit PIN." };
   }
 
   const record = await readRecord(STORE_SECURITY, CREDENTIAL_ID);
   if (!record) {
-    return { ok: false, error: "NO_PASSWORD_SET", message: "No local password is configured on this device." };
+    return { ok: false, error: "NO_PASSWORD_SET", message: "No local PIN is configured on this device." };
   }
 
   const result = await verifyAndUnwrapCredential(password, record);
@@ -344,7 +344,7 @@ export async function unlockTracker(password) {
     return {
       ok: false,
       error: result.error,
-      message: "Incorrect password. Please try again.",
+      message: "Incorrect PIN. Please try again.",
     };
   }
 
@@ -357,7 +357,7 @@ export async function unlockTracker(password) {
       return {
         ok: false,
         error: "DECRYPTION_FAILED",
-        message: "Unable to decrypt local Tracker data with this password.",
+        message: "Unable to decrypt local Tracker data with this PIN.",
       };
     }
   } else if (envelope && !envelope.encrypted && isValidDiaryObject(envelope.payload)) {
@@ -479,7 +479,7 @@ export async function setPasswordForUnprotected(newPassword, currentSnapshot) {
 
   const existing = await readRecord(STORE_SECURITY, CREDENTIAL_ID);
   if (existing) {
-    return { ok: false, error: "PASSWORD_ALREADY_SET", message: "A password is already set. Use Change Password instead." };
+    return { ok: false, error: "PASSWORD_ALREADY_SET", message: "A PIN is already set. Use Change PIN instead." };
   }
 
   await flushPendingSaves();
@@ -526,12 +526,12 @@ export async function changeTrackerPassword(currentPassword, newPassword) {
   await flushPendingSaves();
   const currentRecord = await readRecord(STORE_SECURITY, CREDENTIAL_ID);
   if (!currentRecord) {
-    return { ok: false, error: "NO_PASSWORD_SET", message: "No password is currently set." };
+    return { ok: false, error: "NO_PASSWORD_SET", message: "No PIN is currently set." };
   }
 
   const verify = await verifyAndUnwrapCredential(currentPassword, currentRecord);
   if (!verify.ok) {
-    return { ok: false, error: "INCORRECT_PASSWORD", message: "Current password is incorrect." };
+    return { ok: false, error: "INCORRECT_PASSWORD", message: "Current PIN is incorrect." };
   }
 
   const existingEnvelope = await readRecord(STORE_DATA, DIARY_DATA_KEY);
@@ -572,12 +572,12 @@ export async function removeTrackerPassword(currentPassword) {
   await flushPendingSaves();
   const currentRecord = await readRecord(STORE_SECURITY, CREDENTIAL_ID);
   if (!currentRecord) {
-    return { ok: false, error: "NO_PASSWORD_SET", message: "No password is currently set." };
+    return { ok: false, error: "NO_PASSWORD_SET", message: "No PIN is currently set." };
   }
 
   const verify = await verifyAndUnwrapCredential(currentPassword, currentRecord);
   if (!verify.ok) {
-    return { ok: false, error: "INCORRECT_PASSWORD", message: "Current password is incorrect." };
+    return { ok: false, error: "INCORRECT_PASSWORD", message: "Current PIN is incorrect." };
   }
 
   const existingEnvelope = await readRecord(STORE_DATA, DIARY_DATA_KEY);

@@ -9,8 +9,8 @@ export const MIN_ITERATIONS = 600_000;
 export const SALT_BYTES = 32;
 export const IV_BYTES = 12;
 export const DEK_BYTES = 32;
-export const MIN_PASSWORD_LENGTH = 8;
-export const MAX_PASSWORD_LENGTH = 256;
+export const PIN_LENGTH = 4;
+const PIN_RE = /^\d{4}$/;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -66,43 +66,21 @@ export function constantTimeEqual(a, b) {
   return diff === 0;
 }
 
-export function validatePassword(password) {
-  if (typeof password !== "string" || password.length === 0) {
-    return { ok: false, message: "Enter a password." };
+export function isValidPinFormat(pin) {
+  return typeof pin === "string" && PIN_RE.test(pin);
+}
+
+export function validatePin(pin) {
+  if (typeof pin !== "string" || pin.length === 0) {
+    return { ok: false, message: "Enter a 4-digit PIN." };
   }
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    return {
-      ok: false,
-      message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`,
-    };
-  }
-  if (password.length > MAX_PASSWORD_LENGTH) {
-    return {
-      ok: false,
-      message: `Password must be at most ${MAX_PASSWORD_LENGTH} characters long.`,
-    };
+  if (!PIN_RE.test(pin)) {
+    return { ok: false, message: "PIN must be exactly 4 digits (0–9)." };
   }
   return { ok: true, message: "" };
 }
 
-export function assessPasswordStrength(password) {
-  const value = typeof password === "string" ? password : "";
-  if (!value) return { score: 0, label: "" };
-  let score = 0;
-  if (value.length >= MIN_PASSWORD_LENGTH) score += 1;
-  if (value.length >= 12) score += 1;
-  const classes =
-    (/[a-z]/.test(value) ? 1 : 0) +
-    (/[A-Z]/.test(value) ? 1 : 0) +
-    (/\d/.test(value) ? 1 : 0) +
-    (/[^a-zA-Z0-9]/.test(value) ? 1 : 0);
-  if (classes >= 2) score += 1;
-  if (classes >= 3 || value.length >= 16) score += 1;
-  score = Math.min(4, Math.max(1, value.length < MIN_PASSWORD_LENGTH ? 1 : score));
-  const labels = ["", "Too short", "Fair", "Good", "Strong"];
-  if (value.length < MIN_PASSWORD_LENGTH) return { score: 1, label: "Too short" };
-  return { score, label: labels[score] };
-}
+export const validatePassword = validatePin;
 
 /**
  * Derive 512 bits from the user password using PBKDF2-SHA-256:

@@ -1,8 +1,8 @@
-// Dedicated Tracker Security Settings dialog: Set, Change, and Remove local Tracker password.
+// Dedicated Tracker Security Settings dialog: Set, Change, and Remove local 4-digit PIN.
 // All operations run exclusively on this device via Web Crypto API and IndexedDB.
 
 import { ui } from "./util.js";
-import { validatePassword, assessPasswordStrength } from "./crypto.js";
+import { validatePin, PIN_LENGTH } from "./crypto.js";
 import {
   getSecurityStatus,
   setPasswordForUnprotected,
@@ -37,7 +37,7 @@ function makeEyeButton(input, baseLabel) {
   return btn;
 }
 
-function makePasswordField(labelText, placeholder, autocomplete, withStrength = false) {
+function makePinField(labelText, placeholder) {
   const field = el("div", "sec-field");
   const id = "sec-" + Math.random().toString(36).slice(2, 9);
   const label = el("label", null, labelText);
@@ -46,32 +46,21 @@ function makePasswordField(labelText, placeholder, autocomplete, withStrength = 
   const input = el("input");
   input.id = id;
   input.type = "password";
+  input.inputMode = "numeric";
+  input.pattern = "[0-9]*";
+  input.maxLength = PIN_LENGTH;
   input.placeholder = placeholder;
-  input.autocomplete = autocomplete;
+  input.autocomplete = "off";
   input.spellcheck = false;
+  input.style.letterSpacing = "0.28em";
+  input.style.fontVariantNumeric = "tabular-nums";
+  input.addEventListener("input", () => {
+    const digits = input.value.replace(/\D/g, "").slice(0, PIN_LENGTH);
+    if (input.value !== digits) input.value = digits;
+  });
   wrap.append(input, makeEyeButton(input, labelText.toLowerCase()));
   field.append(label, wrap);
-
-  let updateStrength = () => {};
-  if (withStrength) {
-    const barWrap = el("div", "auth-strength");
-    const track = el("div", "auth-strength-bar");
-    const fill = el("span");
-    const lbl = el("span", "auth-strength-label");
-    track.append(fill);
-    barWrap.append(track, lbl);
-    field.append(barWrap);
-    updateStrength = () => {
-      const { score, label: text } = assessPasswordStrength(input.value);
-      const colors = ["", "#982f32", "#b87932", "#4e7a5b", "#244b38"];
-      fill.style.width = `${score * 25}%`;
-      fill.style.backgroundColor = colors[score] || "#982f32";
-      lbl.textContent = text;
-    };
-    input.addEventListener("input", updateStrength);
-  }
-
-  return { field, input, resetStrength: () => updateStrength() };
+  return { field, input };
 }
 
 function makeSubmitButton(label, danger = false) {
@@ -116,7 +105,7 @@ export async function openSecuritySettings({ onModeChange } = {}) {
   const head = el("div", "sec-head");
   head.append(
     el("h2", null, "Tracker Security"),
-    el("p", "sec-sub", "Independent local password protection & AES-256-GCM encryption.")
+    el("p", "sec-sub", "Independent local 4-digit PIN & AES-256-GCM encryption.")
   );
 
   const summary = el("div", "sec-summary");
@@ -127,7 +116,7 @@ export async function openSecuritySettings({ onModeChange } = {}) {
     const badge = el(
       "span",
       "sec-badge " + (info.protected ? "is-protected" : "is-unprotected"),
-      info.protected ? "Password Protected & Encrypted" : "No Password Set (Unprotected)"
+      info.protected ? "PIN Protected & Encrypted" : "No PIN Set (Unprotected)"
     );
     summary.append(badge);
     if (info.protected && info.record) {
@@ -143,7 +132,7 @@ export async function openSecuritySettings({ onModeChange } = {}) {
         el(
           "p",
           "sec-meta",
-          "Your Tracker records remain preserved locally on this device. Set a password to encrypt them."
+          "Your Tracker records remain preserved locally on this device. Set a 4-digit PIN to encrypt them."
         )
       );
     }
@@ -156,55 +145,55 @@ export async function openSecuritySettings({ onModeChange } = {}) {
     if (onModeChange) onModeChange(info);
 
     if (!info.protected) {
-      // SET PASSWORD PANEL
+      // SET PIN PANEL
       const form = el("form", "sec-panel");
       form.noValidate = true;
-      const newField = makePasswordField("New Password", "At least 8 characters", "new-password", true);
-      const confirmField = makePasswordField("Confirm Password", "Re-enter new password", "new-password", false);
+      const newField = makePinField("New 4-digit PIN", "••••");
+      const confirmField = makePinField("Confirm 4-digit PIN", "••••");
       const msg = el("p", "sec-status");
       msg.setAttribute("role", "status");
-      const submit = makeSubmitButton("Set Password & Encrypt Data");
+      const submit = makeSubmitButton("Set PIN & Encrypt Data");
 
       form.append(newField.field, confirmField.field, msg, submit.btn);
       form.onsubmit = async (ev) => {
         ev.preventDefault();
-        const pw = newField.input.value;
-        const valid = validatePassword(pw);
+        const pin = newField.input.value;
+        const valid = validatePin(pin);
         if (!valid.ok) {
           msg.className = "sec-status is-error";
           msg.textContent = valid.message;
           newField.input.focus();
           return;
         }
-        if (pw !== confirmField.input.value) {
+        if (pin !== confirmField.input.value) {
           msg.className = "sec-status is-error";
-          msg.textContent = "Passwords do not match.";
+          msg.textContent = "PINs do not match.";
           confirmField.input.focus();
           return;
         }
 
         msg.className = "sec-status";
         msg.textContent = "Encrypting your local Tracker records…";
-        submit.setLoading(true, "Setting Password…");
+        submit.setLoading(true, "Setting PIN…");
         newField.input.disabled = confirmField.input.disabled = true;
 
         try {
-          const result = await setPasswordForUnprotected(pw, getDiaryStateSnapshot());
+          const result = await setPasswordForUnprotected(pin, getDiaryStateSnapshot());
           if (!result.ok) {
             msg.className = "sec-status is-error";
-            msg.textContent = result.message || "Could not set password.";
-            submit.setLoading(false, "Set Password & Encrypt Data");
+            msg.textContent = result.message || "Could not set PIN.";
+            submit.setLoading(false, "Set PIN & Encrypt Data");
             newField.input.disabled = confirmField.input.disabled = false;
             return;
           }
           const updated = await getSecurityStatus();
           renderBody(updated);
-          const okNote = el("p", "sec-status is-success", "Password set and all Tracker records encrypted locally.");
+          const okNote = el("p", "sec-status is-success", "PIN set and all Tracker records encrypted locally.");
           body.prepend(okNote);
         } catch {
           msg.className = "sec-status is-error";
           msg.textContent = "Encryption failed. Your existing records were not modified.";
-          submit.setLoading(false, "Set Password & Encrypt Data");
+          submit.setLoading(false, "Set PIN & Encrypt Data");
           newField.input.disabled = confirmField.input.disabled = false;
         }
       };
@@ -213,35 +202,35 @@ export async function openSecuritySettings({ onModeChange } = {}) {
       return;
     }
 
-    // PROTECTED: CHANGE PASSWORD + REMOVE PASSWORD TABS
+    // PROTECTED: CHANGE PIN + REMOVE PIN TABS
     const tabs = el("div", "sec-tabs");
-    const changeTab = el("button", "sec-tab is-active", "Change Password");
-    const removeTab = el("button", "sec-tab is-danger", "Remove Password");
+    const changeTab = el("button", "sec-tab is-active", "Change PIN");
+    const removeTab = el("button", "sec-tab is-danger", "Remove PIN");
     changeTab.type = removeTab.type = "button";
     tabs.append(changeTab, removeTab);
 
-    // Change Password form
+    // Change PIN form
     const changeForm = el("form", "sec-panel");
     changeForm.noValidate = true;
-    const curField = makePasswordField("Current Password", "Enter current password", "current-password", false);
-    const nextField = makePasswordField("New Password", "At least 8 characters", "new-password", true);
-    const nextConfirm = makePasswordField("Confirm New Password", "Re-enter new password", "new-password", false);
+    const curField = makePinField("Current 4-digit PIN", "••••");
+    const nextField = makePinField("New 4-digit PIN", "••••");
+    const nextConfirm = makePinField("Confirm New 4-digit PIN", "••••");
     const changeMsg = el("p", "sec-status");
     changeMsg.setAttribute("role", "status");
-    const changeSubmit = makeSubmitButton("Change Password & Re-encrypt");
+    const changeSubmit = makeSubmitButton("Change PIN & Re-encrypt");
     changeForm.append(curField.field, nextField.field, nextConfirm.field, changeMsg, changeSubmit.btn);
 
     changeForm.onsubmit = async (ev) => {
       ev.preventDefault();
       const cur = curField.input.value;
       const next = nextField.input.value;
-      if (!cur) {
+      if (!validatePin(cur).ok) {
         changeMsg.className = "sec-status is-error";
-        changeMsg.textContent = "Enter your current password.";
+        changeMsg.textContent = "Enter your current 4-digit PIN.";
         curField.input.focus();
         return;
       }
-      const valid = validatePassword(next);
+      const valid = validatePin(next);
       if (!valid.ok) {
         changeMsg.className = "sec-status is-error";
         changeMsg.textContent = valid.message;
@@ -250,48 +239,47 @@ export async function openSecuritySettings({ onModeChange } = {}) {
       }
       if (next !== nextConfirm.input.value) {
         changeMsg.className = "sec-status is-error";
-        changeMsg.textContent = "New passwords do not match.";
+        changeMsg.textContent = "New PINs do not match.";
         nextConfirm.input.focus();
         return;
       }
 
       changeMsg.className = "sec-status";
-      changeMsg.textContent = "Verifying current password & re-encrypting records…";
-      changeSubmit.setLoading(true, "Updating Password…");
+      changeMsg.textContent = "Verifying current PIN & re-encrypting records…";
+      changeSubmit.setLoading(true, "Updating PIN…");
       curField.input.disabled = nextField.input.disabled = nextConfirm.input.disabled = true;
 
       try {
         const result = await changeTrackerPassword(cur, next);
         if (!result.ok) {
           changeMsg.className = "sec-status is-error";
-          changeMsg.textContent = result.message || "Could not change password.";
-          changeSubmit.setLoading(false, "Change Password & Re-encrypt");
+          changeMsg.textContent = result.message || "Could not change PIN.";
+          changeSubmit.setLoading(false, "Change PIN & Re-encrypt");
           curField.input.disabled = nextField.input.disabled = nextConfirm.input.disabled = false;
           return;
         }
         curField.input.value = nextField.input.value = nextConfirm.input.value = "";
-        nextField.resetStrength();
         const updated = await getSecurityStatus();
         renderSummary(updated);
         changeMsg.className = "sec-status is-success";
-        changeMsg.textContent = "Password changed with a new salt and all local records re-encrypted.";
+        changeMsg.textContent = "PIN changed with a new salt and all local records re-encrypted.";
       } catch {
         changeMsg.className = "sec-status is-error";
-        changeMsg.textContent = "Password change failed. Your previous password and records remain intact.";
+        changeMsg.textContent = "PIN change failed. Your previous PIN and records remain intact.";
       } finally {
-        changeSubmit.setLoading(false, "Change Password & Re-encrypt");
+        changeSubmit.setLoading(false, "Change PIN & Re-encrypt");
         curField.input.disabled = nextField.input.disabled = nextConfirm.input.disabled = false;
       }
     };
 
-    // Remove Password form (requires verification + explicit confirmation)
+    // Remove PIN form (requires verification + explicit confirmation)
     const removeForm = el("form", "sec-panel");
     removeForm.hidden = true;
     removeForm.noValidate = true;
-    const remCur = makePasswordField("Current Password", "Verify current password to remove lock", "current-password", false);
+    const remCur = makePinField("Current 4-digit PIN", "••••");
     const remMsg = el("p", "sec-status");
     remMsg.setAttribute("role", "status");
-    const remAskBtn = el("button", "sec-btn is-danger", "Remove Password Protection");
+    const remAskBtn = el("button", "sec-btn is-danger", "Remove PIN Protection");
     remAskBtn.type = "submit";
 
     const confirmBox = el("div", "sec-confirm-box");
@@ -300,27 +288,27 @@ export async function openSecuritySettings({ onModeChange } = {}) {
       el(
         "p",
         null,
-        "Remove password protection from this device? Your Tracker records and settings will be decrypted and preserved locally, without encryption."
+        "Remove PIN protection from this device? Your Tracker records and settings will be decrypted and preserved locally, without encryption."
       )
     );
     const confirmActions = el("div", "sec-confirm-actions");
-    const cancelRem = el("button", "sec-btn is-ghost", "Keep Password");
+    const cancelRem = el("button", "sec-btn is-ghost", "Keep PIN");
     cancelRem.type = "button";
-    const confirmRem = makeSubmitButton("Yes, Remove Password", true);
+    const confirmRem = makeSubmitButton("Yes, Remove PIN", true);
     confirmActions.append(cancelRem, confirmRem.btn);
     confirmBox.append(confirmActions);
 
-    let pendingRemovalPassword = "";
+    let pendingRemovalPin = "";
 
     removeForm.onsubmit = (ev) => {
       ev.preventDefault();
-      if (!remCur.input.value) {
+      if (!validatePin(remCur.input.value).ok) {
         remMsg.className = "sec-status is-error";
-        remMsg.textContent = "Enter your current password first.";
+        remMsg.textContent = "Enter your current 4-digit PIN first.";
         remCur.input.focus();
         return;
       }
-      pendingRemovalPassword = remCur.input.value;
+      pendingRemovalPin = remCur.input.value;
       remMsg.className = "sec-status";
       remMsg.textContent = "";
       remAskBtn.hidden = true;
@@ -329,7 +317,7 @@ export async function openSecuritySettings({ onModeChange } = {}) {
     };
 
     cancelRem.onclick = () => {
-      pendingRemovalPassword = "";
+      pendingRemovalPin = "";
       confirmBox.hidden = true;
       remAskBtn.hidden = false;
       remCur.input.disabled = false;
@@ -337,16 +325,16 @@ export async function openSecuritySettings({ onModeChange } = {}) {
 
     confirmRem.btn.onclick = async () => {
       remMsg.className = "sec-status";
-      remMsg.textContent = "Verifying password & decrypting records safely…";
+      remMsg.textContent = "Verifying PIN & decrypting records safely…";
       confirmRem.setLoading(true, "Removing…");
       cancelRem.disabled = true;
 
       try {
-        const result = await removeTrackerPassword(pendingRemovalPassword);
+        const result = await removeTrackerPassword(pendingRemovalPin);
         if (!result.ok) {
           remMsg.className = "sec-status is-error";
-          remMsg.textContent = result.message || "Could not remove password.";
-          pendingRemovalPassword = "";
+          remMsg.textContent = result.message || "Could not remove PIN.";
+          pendingRemovalPin = "";
           confirmBox.hidden = true;
           remAskBtn.hidden = false;
           remCur.input.disabled = false;
@@ -354,19 +342,19 @@ export async function openSecuritySettings({ onModeChange } = {}) {
           remCur.input.focus();
           return;
         }
-        pendingRemovalPassword = "";
+        pendingRemovalPin = "";
         const updated = await getSecurityStatus();
         renderBody(updated);
-        const okNote = el("p", "sec-status is-success", "Password removed. All Tracker records and settings have been preserved.");
+        const okNote = el("p", "sec-status is-success", "PIN removed. All Tracker records and settings have been preserved.");
         body.prepend(okNote);
       } catch {
         remMsg.className = "sec-status is-error";
-        remMsg.textContent = "Could not remove password. Your records remain encrypted and intact.";
+        remMsg.textContent = "Could not remove PIN. Your records remain encrypted and intact.";
         confirmBox.hidden = true;
         remAskBtn.hidden = false;
         remCur.input.disabled = false;
       } finally {
-        confirmRem.setLoading(false, "Yes, Remove Password");
+        confirmRem.setLoading(false, "Yes, Remove PIN");
         cancelRem.disabled = false;
       }
     };
@@ -392,7 +380,7 @@ export async function openSecuritySettings({ onModeChange } = {}) {
   const note = el(
     "p",
     "sec-note",
-    "Isolation notice: Different browser profiles and devices maintain separate local passwords and encrypted records. Anyone sharing this same browser profile and OS account can access the same browser storage. Forgotten passwords cannot be recovered."
+    "Isolation notice: Different browser profiles and devices maintain separate local PINs and encrypted records. Anyone sharing this same browser profile and OS account can access the same browser storage. Forgotten PINs cannot be recovered."
   );
 
   dlg.append(closeBtn, head, summary, body, note);
