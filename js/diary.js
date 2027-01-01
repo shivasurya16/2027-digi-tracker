@@ -109,8 +109,9 @@ function dashboard(p, i) {
     txt(330, 26, "date", new Date(d + "T12:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }), 150), txt(330, 55, "sub ctr", `${new Date(d + "T12:00").toLocaleDateString("en-US", { weekday: "short" })} • Day ${i + 1}`, 150),
     card(36, 106, 444, 150), at(icon("trophy"), 52, 123, 27, 27), txt(91, 128, "h2", "Overall Progress"), txt(58, 160, "huge", overall + "%"),
     txt(56, 224, "sub", prev == null ? "no last month to compare yet" : `${now >= prev ? "↑ +" : "↓ "}${now - prev}% from last month`), graph, txt(431, 121, "badge", overall + "%", 43, 23));
-  const workouts = vals("workout").filter((t) => t.completed).length, projects = vals("project").filter((t) => t.completed).length;
-  [["book", "Learning", hours + " hrs", hours / 60], ["gym", "Workouts", `${workouts} / 5`, workouts / 5], ["star", "Projects", `${projects} / 5`, projects / 5]].forEach(([ic, name, value, part], n) => {
+  const sumHours = (id) => +vals(id).reduce((a, t) => a + (t.unit === "Minutes" ? (t.actual || 0) / 60 : (t.actual || 0)), 0).toFixed(1);
+  const workoutHours = sumHours("workout"), projectHours = sumHours("project");
+  [["book", "Learning", hours + " hrs", hours / 60], ["gym", "Workouts", workoutHours + " hrs", workoutHours / 60], ["star", "Projects", projectHours + " hrs", projectHours / 30]].forEach(([ic, name, value, part], n) => {
     const x = 36 + n * 155, bar = txt(x + 20, 385, "bar", null, 105, 6); bar.style.setProperty("--p", Math.min(100, part * 100));
     p.append(card(x, 273, 142, 130), at(icon(ic), x + 20, 285, 24, 24), txt(x + 20, 315, "h3", name), txt(x + 20, 334, "big", value), txt(x + 20, 366, "sub", "This Month"), bar);
   });
